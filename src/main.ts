@@ -33,6 +33,11 @@ async function bootstrap() {
   console.log(
     `  DELETE http://localhost:${port}/admin/room-price-overrides/:id  (admin JWT)`,
   );
+  console.log('[Nest] Routes admin users :');
+  console.log(`  GET    http://localhost:${port}/admin/users  (users:manage)`);
+  console.log(`  POST   http://localhost:${port}/admin/users  (users:manage)`);
+  console.log(`  PATCH  http://localhost:${port}/admin/users/:id  (users:manage)`);
+  console.log(`  DELETE http://localhost:${port}/admin/users/:id  (users:manage)`);
   console.log('[Nest] Routes paiement CMI :');
   console.log(`  POST   http://localhost:${port}/payments/cmi/initiate  (public)`);
   console.log(`  POST   http://localhost:${port}/payments/cmi/callback  (CMI)`);

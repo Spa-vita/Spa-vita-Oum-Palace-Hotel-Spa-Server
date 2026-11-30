@@ -1,10 +1,10 @@
 import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AuthGuard } from '@nestjs/passport';
-import { Request } from 'express';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
+import type { AdminRequestUser } from './permissions/permissions.guard';
 
 @Controller('auth')
 export class AuthController {
@@ -29,10 +29,11 @@ export class AuthController {
 
   @Get('me')
   @UseGuards(AuthGuard('jwt-admin'))
-  me(@Req() req: Request & { user: { userId: string; email: string } }) {
+  me(@Req() req: { user: AdminRequestUser }) {
     return {
       userId: req.user.userId,
       email: req.user.email,
+      permissions: req.user.permissions,
     };
   }
 }

@@ -5,6 +5,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AdminUsersModule } from './admin-users/admin-users.module';
 import { AuthModule } from './auth/auth.module';
+import { PermissionsModule } from './auth/permissions/permissions.module';
 import { HealthModule } from './health/health.module';
 import { PaymentModule } from './payment/payment.module';
 import { ReservationsModule } from './reservations/reservations.module';
@@ -33,6 +34,7 @@ import { RoomPriceOverridesModule } from './room-price-overrides/room-price-over
       errorMessage:
         'Too many attempts from this address. Please try again later.',
     }),
+    PermissionsModule,
     AdminUsersModule,
     AuthModule,
     HealthModule,

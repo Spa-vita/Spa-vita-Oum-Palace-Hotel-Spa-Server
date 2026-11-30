@@ -14,6 +14,8 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
+import { PermissionsGuard } from '../auth/permissions/permissions.guard';
+import { RequirePermission } from '../auth/permissions/require-permission.decorator';
 import { UpdateRoomDto } from './dto/update-room.dto';
 import { MediaStorageService } from './media-storage.service';
 import { RoomsService } from './rooms.service';
@@ -21,7 +23,7 @@ import { RoomsService } from './rooms.service';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 @Controller('admin/rooms')
-@UseGuards(AuthGuard('jwt-admin'))
+@UseGuards(AuthGuard('jwt-admin'), PermissionsGuard)
 export class RoomsController {
   private readonly logger = new Logger(RoomsController.name);
 
@@ -31,6 +33,7 @@ export class RoomsController {
   ) {}
 
   @Get()
+  @RequirePermission('chambres', 'view')
   async list() {
     this.logger.log('GET /admin/rooms');
     const items = await this.rooms.list();
@@ -38,18 +41,21 @@ export class RoomsController {
   }
 
   @Get(':id')
+  @RequirePermission('chambres', 'view')
   async getOne(@Param('id') id: string) {
     this.logger.log(`GET /admin/rooms/${id}`);
     return this.rooms.findById(id);
   }
 
   @Put(':id')
+  @RequirePermission('chambres', 'manage')
   async update(@Param('id') id: string, @Body() dto: UpdateRoomDto) {
     this.logger.log(`PUT /admin/rooms/${id}`);
     return this.rooms.update(id, dto);
   }
 
   @Post(':id/image')
+  @RequirePermission('chambres', 'manage')
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(),

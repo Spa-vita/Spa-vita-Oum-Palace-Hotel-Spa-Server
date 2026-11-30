@@ -4,6 +4,11 @@ import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes } from 'crypto';
 import { AdminUsersService } from '../admin-users/admin-users.service';
 import { DatabaseService } from '../database/database.service';
+import {
+  AdminPermissions,
+  normalizePermissions,
+} from './permissions/permissions.types';
+import type { AdminRequestUser } from './permissions/permissions.guard';
 
 const AUTH_INVALID = 'Invalid credentials';
 
@@ -11,6 +16,7 @@ export interface JwtPayload {
   sub: string;
   email: string;
   typ: 'admin_access';
+  permissions: AdminPermissions;
 }
 
 interface RefreshRow {
@@ -69,7 +75,11 @@ export class AuthService {
     } catch {
       throw new UnauthorizedException(AUTH_INVALID);
     }
-    const accessToken = await this.signAccess(user.id, user.email);
+    const accessToken = await this.signAccess(
+      user.id,
+      user.email,
+      user.permissions,
+    );
     return {
       accessToken,
       refreshToken,
@@ -120,7 +130,11 @@ export class AuthService {
     } catch {
       throw new UnauthorizedException(AUTH_INVALID);
     }
-    const accessToken = await this.signAccess(user.id, user.email);
+    const accessToken = await this.signAccess(
+      user.id,
+      user.email,
+      user.permissions,
+    );
     return {
       accessToken,
       refreshToken: newRt,
@@ -138,7 +152,7 @@ export class AuthService {
     return { ok: true };
   }
 
-  async validateAccessPayload(payload: JwtPayload) {
+  async validateAccessPayload(payload: JwtPayload): Promise<AdminRequestUser> {
     if (payload.typ !== 'admin_access') {
       throw new UnauthorizedException(AUTH_INVALID);
     }
@@ -146,7 +160,16 @@ export class AuthService {
     if (!user || user.email !== payload.email) {
       throw new UnauthorizedException(AUTH_INVALID);
     }
-    return { userId: user.id, email: user.email };
+    // Prefer JWT claims so permission edits apply on next login/refresh.
+    // Fall back to DB for tokens issued before permissions were added.
+    const permissions = normalizePermissions(
+      payload.permissions ?? user.permissions,
+    );
+    return {
+      userId: user.id,
+      email: user.email,
+      permissions,
+    };
   }
 
   private accessExpiresSeconds(): number {
@@ -158,13 +181,18 @@ export class AuthService {
     return 900;
   }
 
-  private async signAccess(userId: string, email: string): Promise<string> {
+  private async signAccess(
+    userId: string,
+    email: string,
+    permissions: AdminPermissions,
+  ): Promise<string> {
     const secret = this.config.getOrThrow<string>('JWT_SECRET');
     const expiresIn = this.config.get<string>('JWT_ACCESS_EXPIRES') ?? '15m';
     const payload: JwtPayload = {
       sub: userId,
       email,
       typ: 'admin_access',
+      permissions: normalizePermissions(permissions),
     };
     return this.jwt.signAsync(payload, {
       secret,
