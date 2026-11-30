@@ -14,6 +14,7 @@ import { RoomUnitsModule } from './room-units/room-units.module';
 import { AvailabilityBlocksModule } from './availability-blocks/availability-blocks.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { TransactionsModule } from './transactions/transactions.module';
+import { RoomPriceOverridesModule } from './room-price-overrides/room-price-overrides.module';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { TransactionsModule } from './transactions/transactions.module';
     AvailabilityBlocksModule,
     NotificationsModule,
     TransactionsModule,
+    RoomPriceOverridesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

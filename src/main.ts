@@ -21,6 +21,16 @@ async function bootstrap() {
   console.log(`  GET    http://localhost:${port}/admin/rooms/:id  (admin JWT)`);
   console.log(`  PUT    http://localhost:${port}/admin/rooms/:id  (admin JWT)`);
   console.log(`  POST   http://localhost:${port}/admin/rooms/:id/image  (admin JWT)`);
+  console.log(`  GET    http://localhost:${port}/rooms/:id/quote  (public)`);
+  console.log(
+    `  GET    http://localhost:${port}/admin/room-price-overrides  (admin JWT)`,
+  );
+  console.log(
+    `  POST   http://localhost:${port}/admin/room-price-overrides  (admin JWT)`,
+  );
+  console.log(
+    `  DELETE http://localhost:${port}/admin/room-price-overrides/:id  (admin JWT)`,
+  );
   console.log('[Nest] Routes paiement CMI :');
   console.log(`  POST   http://localhost:${port}/payments/cmi/initiate  (public)`);
   console.log(`  POST   http://localhost:${port}/payments/cmi/callback  (CMI)`);
