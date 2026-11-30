@@ -16,7 +16,9 @@ async function bootstrap() {
   console.log(`  GET    http://localhost:${port}/reservations  (admin JWT)`);
   console.log(`  PATCH  http://localhost:${port}/reservations/:id  (admin JWT)`);
   console.log('[Nest] Routes chambres :');
-  console.log(`  GET    http://localhost:${port}/rooms  (public, isActive)`);
+  console.log(
+    `  GET    http://localhost:${port}/rooms?date=YYYY-MM-DD  (public, isActive + seasonal)`,
+  );
   console.log(`  GET    http://localhost:${port}/admin/rooms  (admin JWT)`);
   console.log(`  GET    http://localhost:${port}/admin/rooms/:id  (admin JWT)`);
   console.log(`  PUT    http://localhost:${port}/admin/rooms/:id  (admin JWT)`);

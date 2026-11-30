@@ -240,6 +240,54 @@ export class RoomPriceOverridesService {
   }
 
   /**
+   * Override amount for each room_id whose inclusive [start_date, end_date]
+   * covers `date`. Newest override wins if several match (same as quote).
+   * Rooms with no covering override are omitted — callers fall back to base.
+   */
+  async effectiveAmountsByRoomId(
+    date: string,
+  ): Promise<Map<string, number>> {
+    assertRealDate(date, 'date');
+    try {
+      const { rows } = await this.db.query<{
+        room_id: string;
+        price_amount: number | string;
+      }>(
+        `SELECT DISTINCT ON (room_id) room_id, price_amount
+         FROM room_price_overrides
+         WHERE start_date <= $1::date
+           AND end_date >= $1::date
+         ORDER BY room_id, created_at DESC`,
+        [date],
+      );
+      const map = new Map<string, number>();
+      for (const row of rows) {
+        map.set(row.room_id, asAmount(row.price_amount));
+      }
+      return map;
+    } catch (e) {
+      if (e instanceof BadRequestException) throw e;
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.error(`effectiveAmountsByRoomId() database error: ${message}`);
+      throw new InternalServerErrorException(message);
+    }
+  }
+
+  /** Resolve nightly amount for one night — same cover rule as quote. */
+  amountForNight(
+    date: string,
+    basePrice: number,
+    windows: OverrideWindowRow[],
+  ): number {
+    const match = windows.find(
+      (window) =>
+        window.start_date.slice(0, 10) <= date &&
+        window.end_date.slice(0, 10) >= date,
+    );
+    return match ? asAmount(match.price_amount) : basePrice;
+  }
+
+  /**
    * Per-night quote. Each night uses the override whose inclusive
    * [start_date, end_date] covers it; otherwise the room base price.
    * checkOut is exclusive.
@@ -273,17 +321,10 @@ export class RoomPriceOverridesService {
       throw new InternalServerErrorException(message);
     }
 
-    const nightly: RoomQuoteNight[] = nights.map((date) => {
-      const match = windows.find(
-        (window) =>
-          window.start_date.slice(0, 10) <= date &&
-          window.end_date.slice(0, 10) >= date,
-      );
-      return {
-        date,
-        amount: match ? asAmount(match.price_amount) : basePrice,
-      };
-    });
+    const nightly: RoomQuoteNight[] = nights.map((date) => ({
+      date,
+      amount: this.amountForNight(date, basePrice, windows),
+    }));
 
     const roomSubtotal = nightly.reduce((sum, night) => sum + night.amount, 0);
     return {
@@ -294,6 +335,11 @@ export class RoomPriceOverridesService {
       roomSubtotal,
       currency: 'MAD',
     };
+  }
+
+  /** Today as YYYY-MM-DD in UTC (default for public listing date). */
+  static todayUtc(): string {
+    return formatUtcDate(new Date());
   }
 
   private async assertRoomExists(roomId: string): Promise<void> {
