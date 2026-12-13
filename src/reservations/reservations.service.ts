@@ -13,13 +13,11 @@ import {
   extractReservationTotal,
   TransactionsService,
 } from '../transactions/transactions.service';
+import { RoomPriceOverridesService } from '../room-price-overrides/room-price-overrides.service';
 import {
   ALLOWED_EXTRAS_IDS,
   CreateReservationDto,
-  ROOM_NIGHTLY_RATES_BB_MAD,
 } from './dto/create-reservation.dto';
-
-
 
 type ReservationStatus = 'pending' | 'paid' | 'confirmed' | 'cancelled';
 type ReservationType = 'rooms' | 'spa' | 'restaurant';
@@ -33,6 +31,9 @@ const EXTRA_PRICE_MAD: Record<(typeof ALLOWED_EXTRAS_IDS)[number], number> = {
   airport: 450,
   spa: 500,
 };
+
+/** Hotel local calendar day for stay ISO timestamps (matches public quote dates). */
+const STAY_TIME_ZONE = 'Africa/Casablanca';
 
 interface ReservationRow {
   id: string;
@@ -93,6 +94,20 @@ function isUniqueViolation(error: unknown): boolean {
   return msg.includes('duplicate') || msg.includes('unique');
 }
 
+/** YYYY-MM-DD in hotel TZ from an ISO stay timestamp. */
+function stayYmdFromIso(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    throw new BadRequestException(`Invalid stay date: ${iso}`);
+  }
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: STAY_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
 @Injectable()
 export class ReservationsService {
   private readonly logger = new Logger(ReservationsService.name);
@@ -100,53 +115,64 @@ export class ReservationsService {
   constructor(
     private readonly db: DatabaseService,
     private readonly rooms: RoomsService,
+    private readonly overrides: RoomPriceOverridesService,
     private readonly notifications: NotificationsService,
     private readonly transactions: TransactionsService,
   ) {}
 
-
-
   /**
-   * Tarif nuitée = CMS `rooms.price_amount` (fallback seed hardcodé si table absente).
+   * Server is price authority: expected room subtotal = seasonal per-night
+   * sum (same as GET /rooms/:id/quote) × rooms count — not flat CMS × nights.
    */
-  private async resolveNightlyRateMad(roomId: string): Promise<number> {
+  private async assertSummaryPricing(dto: CreateReservationDto): Promise<void> {
+    const { summary } = dto;
+    const roomId = summary.roomId;
+
     try {
       const room = await this.rooms.findById(roomId);
       if (!room.isActive) {
         throw new BadRequestException(`Room "${roomId}" is not available`);
       }
-      return room.pricePerNight.amount;
     } catch (e) {
       if (e instanceof BadRequestException) throw e;
-      if (!(e instanceof NotFoundException)) throw e;
-      const fallback =
-        ROOM_NIGHTLY_RATES_BB_MAD[
-          roomId as keyof typeof ROOM_NIGHTLY_RATES_BB_MAD
-        ];
-      if (fallback === undefined) {
+      if (e instanceof NotFoundException) {
         throw new BadRequestException(`Unknown room "${roomId}"`);
       }
-      this.logger.warn(
-        `resolveNightlyRateMad() — room "${roomId}" absent de CMS, fallback ${fallback} MAD`,
-      );
-      return fallback;
-    }
-  }
-
-  private async assertSummaryPricing(dto: CreateReservationDto): Promise<void> {
-    const { summary } = dto;
-    const nightly = await this.resolveNightlyRateMad(summary.roomId);
-    if (summary.roomPriceFromMAD !== nightly) {
-      throw new BadRequestException(
-        `Invalid roomPriceFromMAD for "${summary.roomId}": expected ${nightly} MAD (CMS)`,
-      );
+      throw e;
     }
 
+    const checkIn = stayYmdFromIso(summary.fromISO);
+    const checkOut = stayYmdFromIso(summary.toISO);
     const roomsCount = summary.rooms.length;
-    const expectedSubtotal = nightly * summary.nights * roomsCount;
+
+    let unitSubtotal: number;
+    let quoteNights: number;
+    try {
+      const stay = await this.overrides.computeStayQuote(
+        roomId,
+        checkIn,
+        checkOut,
+      );
+      unitSubtotal = stay.roomSubtotal;
+      quoteNights = stay.nights;
+    } catch (e) {
+      if (e instanceof NotFoundException) {
+        throw new BadRequestException(`Unknown room "${roomId}"`);
+      }
+      if (e instanceof BadRequestException) throw e;
+      throw e;
+    }
+
+    if (summary.nights !== quoteNights) {
+      throw new BadRequestException(
+        `Invalid nights: expected ${quoteNights} for ${checkIn}→${checkOut}`,
+      );
+    }
+
+    const expectedSubtotal = unitSubtotal * roomsCount;
     if (summary.roomSubtotalMAD !== expectedSubtotal) {
       throw new BadRequestException(
-        `Invalid roomSubtotalMAD: expected ${expectedSubtotal} MAD`,
+        `Invalid roomSubtotalMAD: expected ${expectedSubtotal} MAD (seasonal quote)`,
       );
     }
 

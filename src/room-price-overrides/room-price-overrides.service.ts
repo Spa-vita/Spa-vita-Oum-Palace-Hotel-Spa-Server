@@ -288,11 +288,11 @@ export class RoomPriceOverridesService {
   }
 
   /**
-   * Per-night quote. Each night uses the override whose inclusive
-   * [start_date, end_date] covers it; otherwise the room base price.
-   * checkOut is exclusive.
+   * Per-night stay pricing (checkIn inclusive, checkOut exclusive).
+   * Each night: override covering that night, else rooms.price_amount.
+   * Shared by GET /rooms/:id/quote and reservation create validation.
    */
-  async quote(
+  async computeStayQuote(
     roomId: string,
     checkIn: string,
     checkOut: string,
@@ -317,7 +317,7 @@ export class RoomPriceOverridesService {
       windows = rows;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      this.logger.error(`quote() database error: ${message}`);
+      this.logger.error(`computeStayQuote() database error: ${message}`);
       throw new InternalServerErrorException(message);
     }
 
@@ -335,6 +335,29 @@ export class RoomPriceOverridesService {
       roomSubtotal,
       currency: 'MAD',
     };
+  }
+
+  /**
+   * Sum of per-night rates for [checkIn, checkOut) — seasonal overrides included.
+   */
+  async computeRoomSubtotal(
+    roomId: string,
+    checkIn: string,
+    checkOut: string,
+  ): Promise<number> {
+    const stay = await this.computeStayQuote(roomId, checkIn, checkOut);
+    return stay.roomSubtotal;
+  }
+
+  /**
+   * Public quote endpoint — same seasonal pricing as computeRoomSubtotal.
+   */
+  async quote(
+    roomId: string,
+    checkIn: string,
+    checkOut: string,
+  ): Promise<RoomQuote> {
+    return this.computeStayQuote(roomId, checkIn, checkOut);
   }
 
   /** Today as YYYY-MM-DD in UTC (default for public listing date). */
