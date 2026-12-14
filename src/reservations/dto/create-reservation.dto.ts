@@ -16,7 +16,7 @@ import {
   ValidatorConstraint,
   ValidatorConstraintInterface,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 export const ALLOWED_ROOM_IDS = [
   'single-deluxe',
@@ -189,6 +189,30 @@ export type ReservationExtrasPayload = {
   [key: string]: unknown;
 };
 
+export const RATE_TYPES = ['flexible', 'non-remboursable'] as const;
+export type RateType = (typeof RATE_TYPES)[number];
+
+class TaxeSejourDto {
+  /** Fixed at 2 EUR per person (informational; paid at reception). */
+  @Type(() => Number)
+  @IsInt()
+  @IsIn([2])
+  perPersonEUR!: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  persons!: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  amountEUR!: number;
+
+  @IsIn(['reception'])
+  payableAt!: 'reception';
+}
+
 class ReservationSummaryDto {
   @IsString()
   destination!: string;
@@ -238,6 +262,27 @@ class ReservationSummaryDto {
   @IsOptional()
   @IsObject()
   extras?: ReservationExtrasPayload;
+
+  /**
+   * Rate plan. Missing → flexible (Transform).
+   * non-remboursable applies 5% discount on room subtotal only.
+   */
+  @Transform(({ value }) =>
+    value === undefined || value === null || value === ''
+      ? 'flexible'
+      : value,
+  )
+  @IsIn([...RATE_TYPES])
+  rateType!: RateType;
+
+  /**
+   * City tax (EUR) — paid at reception, NOT included in estimatedTotalMAD.
+   * Optional; when present, amountEUR must equal 2 * persons and persons = guestsTotal.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => TaxeSejourDto)
+  taxeSejour?: TaxeSejourDto;
 
   @IsInt()
   @Min(0)

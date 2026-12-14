@@ -202,10 +202,16 @@ export class ReservationsService {
       );
     }
 
-    const expectedSubtotal = unitSubtotal * roomsCount;
+    const rateType = summary.rateType ?? 'flexible';
+    const flexibleRoomSubtotal = unitSubtotal * roomsCount;
+    const expectedSubtotal =
+      rateType === 'non-remboursable'
+        ? Math.round(flexibleRoomSubtotal * 0.95)
+        : Math.round(flexibleRoomSubtotal);
+
     if (summary.roomSubtotalMAD !== expectedSubtotal) {
       throw new BadRequestException(
-        `Invalid roomSubtotalMAD: expected ${expectedSubtotal} MAD (seasonal quote)`,
+        `Invalid roomSubtotalMAD: expected ${expectedSubtotal} MAD (${rateType})`,
       );
     }
 
@@ -220,6 +226,31 @@ export class ReservationsService {
       throw new BadRequestException(
         `Invalid extrasTotalMAD: expected ${expectedExtras} MAD`,
       );
+    }
+
+    // Taxe de séjour is EUR / reception-only — never part of MAD online total.
+    if (summary.taxeSejour) {
+      const { perPersonEUR, persons, amountEUR, payableAt } =
+        summary.taxeSejour;
+      if (payableAt !== 'reception') {
+        throw new BadRequestException(
+          'taxeSejour.payableAt must be "reception"',
+        );
+      }
+      if (perPersonEUR !== 2) {
+        throw new BadRequestException('taxeSejour.perPersonEUR must be 2');
+      }
+      if (persons !== summary.guestsTotal) {
+        throw new BadRequestException(
+          `taxeSejour.persons must equal guestsTotal (${summary.guestsTotal})`,
+        );
+      }
+      const expectedTaxe = Math.round(2 * persons);
+      if (amountEUR !== expectedTaxe) {
+        throw new BadRequestException(
+          `Invalid taxeSejour.amountEUR: expected ${expectedTaxe} EUR`,
+        );
+      }
     }
 
     const expectedTotal = expectedSubtotal + expectedExtras;
