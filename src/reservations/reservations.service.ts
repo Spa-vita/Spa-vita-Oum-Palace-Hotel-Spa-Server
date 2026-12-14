@@ -17,6 +17,7 @@ import { RoomPriceOverridesService } from '../room-price-overrides/room-price-ov
 import {
   ALLOWED_EXTRAS_IDS,
   CreateReservationDto,
+  TransportDirection,
 } from './dto/create-reservation.dto';
 
 type ReservationStatus = 'pending' | 'paid' | 'confirmed' | 'cancelled';
@@ -25,12 +26,44 @@ type ReservationType = 'rooms' | 'spa' | 'restaurant';
 /** Statuts visibles dans le dashboard admin (réservations payées ou confirmées). */
 const DASHBOARD_STATUSES: ReservationStatus[] = ['paid', 'confirmed'];
 
-/** Tarifs extras (MAD) — alignés sur le front `ROOM_EXTRA_PRICE_MAD`. */
+/**
+ * Tarifs extras (MAD) — alignés sur le front `ROOM_EXTRA_PRICE_MAD`.
+ * Airport / transport base = EXTRA_PRICE_MAD.airport (450); aller-retour = 2× base.
+ */
 const EXTRA_PRICE_MAD: Record<(typeof ALLOWED_EXTRAS_IDS)[number], number> = {
   parking: 120,
   airport: 450,
   spa: 500,
 };
+
+function parseTransportDirection(raw: unknown): TransportDirection | undefined {
+  if (raw === 'aller' || raw === 'retour' || raw === 'aller-retour') {
+    return raw;
+  }
+  return undefined;
+}
+
+function airportTransportMultiplier(
+  direction: TransportDirection | undefined,
+): number {
+  // Missing/undefined direction → single trip (backward compatible).
+  if (direction === 'aller-retour') return 2;
+  return 1;
+}
+
+function computeExtrasTotalMad(
+  extrasIds: string[],
+  transportDirection?: TransportDirection,
+): number {
+  return extrasIds.reduce((sum, id) => {
+    const key = id as (typeof ALLOWED_EXTRAS_IDS)[number];
+    const base = EXTRA_PRICE_MAD[key] ?? 0;
+    if (key === 'airport') {
+      return sum + base * airportTransportMultiplier(transportDirection);
+    }
+    return sum + base;
+  }, 0);
+}
 
 /** Hotel local calendar day for stay ISO timestamps (matches public quote dates). */
 const STAY_TIME_ZONE = 'Africa/Casablanca';
@@ -176,10 +209,13 @@ export class ReservationsService {
       );
     }
 
-    const expectedExtras = summary.extrasIds.reduce((sum, id) => {
-      const key = id as (typeof ALLOWED_EXTRAS_IDS)[number];
-      return sum + (EXTRA_PRICE_MAD[key] ?? 0);
-    }, 0);
+    const transportDirection = parseTransportDirection(
+      summary.extras?.transport?.direction,
+    );
+    const expectedExtras = computeExtrasTotalMad(
+      summary.extrasIds,
+      transportDirection,
+    );
     if (summary.extrasTotalMAD !== expectedExtras) {
       throw new BadRequestException(
         `Invalid extrasTotalMAD: expected ${expectedExtras} MAD`,

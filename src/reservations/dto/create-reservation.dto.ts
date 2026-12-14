@@ -5,6 +5,7 @@ import {
   IsIn,
   IsInt,
   IsISO8601,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -171,6 +172,23 @@ class ReservationRoomDto {
   children!: number;
 }
 
+export const TRANSPORT_DIRECTIONS = [
+  'aller',
+  'retour',
+  'aller-retour',
+] as const;
+
+export type TransportDirection = (typeof TRANSPORT_DIRECTIONS)[number];
+
+/** Optional structured extras (transport direction + other keys). Plain object so unknown keys are not rejected. */
+export type ReservationExtrasPayload = {
+  transport?: {
+    enabled?: boolean;
+    direction?: TransportDirection;
+  };
+  [key: string]: unknown;
+};
+
 class ReservationSummaryDto {
   @IsString()
   destination!: string;
@@ -215,6 +233,11 @@ class ReservationSummaryDto {
   @IsArray()
   @IsIn(ALLOWED_EXTRAS_IDS, { each: true })
   extrasIds!: string[];
+
+  /** Structured extras (e.g. airport transport direction). Optional for older clients. */
+  @IsOptional()
+  @IsObject()
+  extras?: ReservationExtrasPayload;
 
   @IsInt()
   @Min(0)
