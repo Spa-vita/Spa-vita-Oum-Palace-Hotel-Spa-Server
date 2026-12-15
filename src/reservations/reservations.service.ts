@@ -202,18 +202,14 @@ export class ReservationsService {
       );
     }
 
+    // Room: seasonal quote × rooms, then rateType discount on TOTAL room only.
+    // Extras: never discounted by rateType (airport aller-retour = 2× base 450).
     const rateType = summary.rateType ?? 'flexible';
     const flexibleRoomSubtotal = unitSubtotal * roomsCount;
-    const expectedSubtotal =
+    const expectedRoom =
       rateType === 'non-remboursable'
         ? Math.round(flexibleRoomSubtotal * 0.95)
         : Math.round(flexibleRoomSubtotal);
-
-    if (summary.roomSubtotalMAD !== expectedSubtotal) {
-      throw new BadRequestException(
-        `Invalid roomSubtotalMAD: expected ${expectedSubtotal} MAD (${rateType})`,
-      );
-    }
 
     const transportDirection = parseTransportDirection(
       summary.extras?.transport?.direction,
@@ -222,9 +218,19 @@ export class ReservationsService {
       summary.extrasIds,
       transportDirection,
     );
-    if (summary.extrasTotalMAD !== expectedExtras) {
+    const expectedTotal = expectedRoom + expectedExtras;
+
+    const gotRoom = summary.roomSubtotalMAD;
+    const gotExtras = summary.extrasTotalMAD;
+    const gotTotal = summary.estimatedTotalMAD;
+
+    if (
+      gotRoom !== expectedRoom ||
+      gotExtras !== expectedExtras ||
+      gotTotal !== expectedTotal
+    ) {
       throw new BadRequestException(
-        `Invalid extrasTotalMAD: expected ${expectedExtras} MAD`,
+        `summary failed validation: room expected=${expectedRoom} got=${gotRoom} | extras expected=${expectedExtras} got=${gotExtras} | total expected=${expectedTotal} got=${gotTotal}`,
       );
     }
 
@@ -251,13 +257,6 @@ export class ReservationsService {
           `Invalid taxeSejour.amountEUR: expected ${expectedTaxe} EUR`,
         );
       }
-    }
-
-    const expectedTotal = expectedSubtotal + expectedExtras;
-    if (summary.estimatedTotalMAD !== expectedTotal) {
-      throw new BadRequestException(
-        `Invalid estimatedTotalMAD: expected ${expectedTotal} MAD`,
-      );
     }
   }
 

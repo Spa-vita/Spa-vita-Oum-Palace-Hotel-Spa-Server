@@ -43,12 +43,24 @@ export function configureApp(app: INestApplication): void {
       transform: true,
       exceptionFactory: (errors) => {
         console.error('[ValidationPipe] rejected:', JSON.stringify(errors, null, 2));
-        const messages = errors.flatMap((e) =>
-          e.constraints
-            ? Object.values(e.constraints)
-            : [`${e.property} failed validation`],
-        );
-        return new BadRequestException(messages);
+        const flatten = (
+          errs: typeof errors,
+          parent?: string,
+        ): string[] =>
+          errs.flatMap((e) => {
+            const path = parent ? `${parent}.${e.property}` : e.property;
+            const own = e.constraints
+              ? Object.values(e.constraints).map((m) => `${path}: ${m}`)
+              : [];
+            const nested = e.children?.length
+              ? flatten(e.children, path)
+              : [];
+            if (own.length === 0 && nested.length === 0) {
+              return [`${path} failed validation`];
+            }
+            return [...own, ...nested];
+          });
+        return new BadRequestException(flatten(errors));
       },
     }),
   );
