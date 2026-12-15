@@ -5,6 +5,7 @@ import {
   IsIn,
   IsInt,
   IsISO8601,
+  IsNumber,
   IsObject,
   IsOptional,
   IsString,
@@ -283,6 +284,12 @@ class ReservationSummaryDto {
   @ValidateNested()
   @Type(() => TaxeSejourDto)
   taxeSejour?: TaxeSejourDto;
+
+  /** Room subtotal BEFORE non-remboursable 5% discount (seasonal flexible total). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  roomSubtotalFlexibleMAD?: number;
 
   @IsInt()
   @Min(0)

@@ -205,11 +205,14 @@ export class ReservationsService {
     // Room: seasonal quote × rooms, then rateType discount on TOTAL room only.
     // Extras: never discounted by rateType (airport aller-retour = 2× base 450).
     const rateType = summary.rateType ?? 'flexible';
-    const flexibleRoomSubtotal = unitSubtotal * roomsCount;
+    const expectedFlexible = Math.round(unitSubtotal * roomsCount);
+
+    // Server seasonal flexible is authoritative; client roomSubtotalFlexibleMAD must match it.
+    // non-remboursable: roomSubtotalMAD = Math.round(flexible * 0.95) on TOTAL room only.
     const expectedRoom =
       rateType === 'non-remboursable'
-        ? Math.round(flexibleRoomSubtotal * 0.95)
-        : Math.round(flexibleRoomSubtotal);
+        ? Math.round(expectedFlexible * 0.95)
+        : expectedFlexible;
 
     const transportDirection = parseTransportDirection(
       summary.extras?.transport?.direction,
@@ -220,17 +223,22 @@ export class ReservationsService {
     );
     const expectedTotal = expectedRoom + expectedExtras;
 
+    const gotFlexible = summary.roomSubtotalFlexibleMAD;
     const gotRoom = summary.roomSubtotalMAD;
     const gotExtras = summary.extrasTotalMAD;
     const gotTotal = summary.estimatedTotalMAD;
 
+    const flexibleMismatch =
+      gotFlexible !== undefined && gotFlexible !== expectedFlexible;
+
     if (
+      flexibleMismatch ||
       gotRoom !== expectedRoom ||
       gotExtras !== expectedExtras ||
       gotTotal !== expectedTotal
     ) {
       throw new BadRequestException(
-        `summary failed validation: room expected=${expectedRoom} got=${gotRoom} | extras expected=${expectedExtras} got=${gotExtras} | total expected=${expectedTotal} got=${gotTotal}`,
+        `summary failed validation: roomFlexible expected=${expectedFlexible} got=${gotFlexible ?? 'n/a'} | room expected=${expectedRoom} got=${gotRoom} | extras expected=${expectedExtras} got=${gotExtras} | total expected=${expectedTotal} got=${gotTotal}`,
       );
     }
 
