@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 import { CreateRoomPriceOverrideDto } from './dto/create-room-price-override.dto';
+import { UpdateRoomPriceOverrideDto } from './dto/update-room-price-override.dto';
 
 /** Longest stay the public quote will price (check-in inclusive, check-out exclusive). */
 const MAX_QUOTE_NIGHTS = 366;
@@ -215,6 +216,120 @@ export class RoomPriceOverridesService {
       }
       const message = e instanceof Error ? e.message : String(e);
       this.logger.error(`create() database error: ${message}`);
+      throw new InternalServerErrorException(message);
+    }
+  }
+
+  async update(
+    roomId: string,
+    id: string,
+    dto: UpdateRoomPriceOverrideDto,
+  ): Promise<RoomPriceOverride> {
+    if (
+      dto.startDate === undefined &&
+      dto.endDate === undefined &&
+      dto.priceAmount === undefined
+    ) {
+      throw new BadRequestException(
+        'At least one of startDate, endDate, or priceAmount is required',
+      );
+    }
+
+    const current = await this.findOverride(roomId, id);
+    const nextStart = dto.startDate ?? current.start_date;
+    const nextEnd = dto.endDate ?? current.end_date;
+    assertDateRange(nextStart, nextEnd);
+
+    const nextPrice =
+      dto.priceAmount !== undefined ? dto.priceAmount : current.price_amount;
+    if (nextPrice <= 0) {
+      throw new BadRequestException('priceAmount must be greater than 0');
+    }
+
+    try {
+      const overlap = await this.db.query<{ id: string }>(
+        `SELECT id
+         FROM room_price_overrides
+         WHERE room_id = $1
+           AND id <> $2
+           AND start_date <= $4::date
+           AND end_date >= $3::date
+         LIMIT 1`,
+        [roomId, id, nextStart, nextEnd],
+      );
+      if (overlap.rows[0]) {
+        throw new ConflictException(
+          `Price override overlaps an existing period for room "${roomId}"`,
+        );
+      }
+
+      const { rows } = await this.db.query<RoomPriceOverrideRow>(
+        `UPDATE room_price_overrides
+         SET start_date = $1::date,
+             end_date = $2::date,
+             price_amount = $3
+         WHERE id = $4
+           AND room_id = $5
+           AND NOT EXISTS (
+             SELECT 1
+             FROM room_price_overrides
+             WHERE room_id = $5
+               AND id <> $4
+               AND start_date <= $2::date
+               AND end_date >= $1::date
+           )
+         RETURNING ${SELECT_COLS}`,
+        [nextStart, nextEnd, nextPrice, id, roomId],
+      );
+      const data = rows[0];
+      if (!data) {
+        throw new ConflictException(
+          `Price override overlaps an existing period for room "${roomId}"`,
+        );
+      }
+      return mapRow(data);
+    } catch (e) {
+      if (
+        e instanceof ConflictException ||
+        e instanceof BadRequestException ||
+        e instanceof NotFoundException
+      ) {
+        throw e;
+      }
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.error(`update() database error: ${message}`);
+      throw new InternalServerErrorException(message);
+    }
+  }
+
+  private async findOverride(
+    roomId: string,
+    id: string,
+  ): Promise<RoomPriceOverride> {
+    try {
+      const { rows } = await this.db.query<RoomPriceOverrideRow>(
+        `SELECT ${SELECT_COLS}
+         FROM room_price_overrides
+         WHERE id = $1 AND room_id = $2
+         LIMIT 1`,
+        [id, roomId],
+      );
+      const data = rows[0];
+      if (!data) {
+        throw new NotFoundException(
+          `Price override "${id}" not found for room "${roomId}"`,
+        );
+      }
+      return mapRow(data);
+    } catch (e) {
+      if (e instanceof NotFoundException) throw e;
+      if (isInvalidUuid(e)) {
+        throw new NotFoundException(
+          `Price override "${id}" not found for room "${roomId}"`,
+        );
+      }
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.error(`findOverride() database error: ${message}`);
       throw new InternalServerErrorException(message);
     }
   }
