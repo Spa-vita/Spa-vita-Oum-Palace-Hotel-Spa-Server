@@ -33,6 +33,9 @@ async function bootstrap() {
   console.log(
     `  DELETE http://localhost:${port}/admin/room-price-overrides/:id  (admin JWT)`,
   );
+  console.log(
+    `  GET    http://localhost:${port}/admin/overview/stats  (dashboard:view)`,
+  );
   console.log('[Nest] Routes admin users :');
   console.log(`  GET    http://localhost:${port}/admin/users  (users:manage)`);
   console.log(`  POST   http://localhost:${port}/admin/users  (users:manage)`);
