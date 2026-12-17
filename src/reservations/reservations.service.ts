@@ -333,38 +333,127 @@ export class ReservationsService {
   }
 
   /**
-   * @param includeUnpaid — si false (défaut), exclut les réservations non payées (pending).
+   * Admin list. Default status filter is `all` (includes pending).
+   * Optional search / stay-date / limit / offset.
    */
-  async list(includeUnpaid = false): Promise<ReservationRecord[]> {
+  async list(query: {
+    status?: ReservationStatus | 'all';
+    all?: 'true' | 'false';
+    search?: string;
+    q?: string;
+    from?: string;
+    to?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<{ items: ReservationRecord[]; total: number }> {
+    const { statusEq, dashboardOnly } = this.resolveListStatus(query);
+    const search = (query.search ?? query.q)?.trim() || null;
+    const like = search ? `%${search.replace(/[%_]/g, '\\$&')}%` : null;
+    const from = query.from ?? null;
+    const to = query.to ?? null;
+    const limit =
+      query.limit !== undefined
+        ? Math.min(500, Math.max(1, query.limit))
+        : 5000;
+    const offset = query.offset !== undefined ? Math.max(0, query.offset) : 0;
+
     this.logger.debug(
-      `list() — lecture database (includeUnpaid=${includeUnpaid})`,
+      `list() — status=${statusEq ?? (dashboardOnly ? 'paid|confirmed' : 'all')} search=${search ?? ''} from=${from ?? ''} to=${to ?? ''}`,
     );
+
+    const where = `
+      WHERE ($1::text IS NULL OR status = $1)
+        AND ($2::boolean IS NOT TRUE OR status = ANY($3::text[]))
+        AND (
+          $4::text IS NULL
+          OR reference ILIKE $4 ESCAPE '\\'
+          OR COALESCE(guest->>'email', '') ILIKE $4 ESCAPE '\\'
+          OR COALESCE(guest->>'firstName', '') ILIKE $4 ESCAPE '\\'
+          OR COALESCE(guest->>'lastName', '') ILIKE $4 ESCAPE '\\'
+          OR COALESCE(guest->>'phone', '') ILIKE $4 ESCAPE '\\'
+        )
+        AND (
+          $5::date IS NULL
+          OR (
+            LEFT(COALESCE(summary->>'fromISO', ''), 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND LEFT(summary->>'fromISO', 10)::date >= $5::date
+          )
+        )
+        AND (
+          $6::date IS NULL
+          OR (
+            LEFT(COALESCE(summary->>'fromISO', ''), 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            AND LEFT(summary->>'fromISO', 10)::date <= $6::date
+          )
+        )`;
+
     try {
-      let rows: ReservationRow[];
-      if (!includeUnpaid) {
-        const result = await this.db.query<ReservationRow>(
-          `SELECT ${SELECT_COLS}
-           FROM reservations
-           WHERE status = ANY($1::text[])
-           ORDER BY created_at DESC`,
-          [DASHBOARD_STATUSES],
-        );
-        rows = result.rows;
-      } else {
-        const result = await this.db.query<ReservationRow>(
-          `SELECT ${SELECT_COLS}
-           FROM reservations
-           ORDER BY created_at DESC`,
-        );
-        rows = result.rows;
-      }
-      this.logger.log(`list() OK — ${rows.length} ligne(s)`);
-      return rows.map(mapRow);
+      const countResult = await this.db.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM reservations ${where}`,
+        [statusEq, dashboardOnly, DASHBOARD_STATUSES, like, from, to],
+      );
+      const total = Number(countResult.rows[0]?.count ?? 0);
+
+      const { rows } = await this.db.query<ReservationRow>(
+        `SELECT ${SELECT_COLS}
+         FROM reservations
+         ${where}
+         ORDER BY created_at DESC
+         LIMIT $7
+         OFFSET $8`,
+        [statusEq, dashboardOnly, DASHBOARD_STATUSES, like, from, to, limit, offset],
+      );
+      this.logger.log(`list() OK — ${rows.length}/${total} ligne(s)`);
+      return { items: rows.map(mapRow), total };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.logger.error(`list() database error: ${message}`);
       throw new InternalServerErrorException(message);
     }
+  }
+
+  /** Admin detail by uuid or reference — any status, including pending. */
+  async findByIdOrReference(idOrRef: string): Promise<ReservationRecord> {
+    const key = idOrRef.trim();
+    try {
+      const { rows } = await this.db.query<ReservationRow>(
+        `SELECT ${SELECT_COLS}
+         FROM reservations
+         WHERE id::text = $1 OR reference = $1
+         LIMIT 1`,
+        [key],
+      );
+      const data = rows[0];
+      if (!data) {
+        throw new NotFoundException(`Reservation "${key}" not found`);
+      }
+      return mapRow(data);
+    } catch (e) {
+      if (e instanceof NotFoundException) throw e;
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.error(`findByIdOrReference() database error: ${message}`);
+      throw new InternalServerErrorException(message);
+    }
+  }
+
+  /**
+   * status=pending|paid|confirmed|cancelled|all (default all).
+   * Legacy ?all=false without status keeps paid+confirmed only.
+   */
+  private resolveListStatus(query: {
+    status?: ReservationStatus | 'all';
+    all?: 'true' | 'false';
+  }): { statusEq: ReservationStatus | null; dashboardOnly: boolean } {
+    if (query.status && query.status !== 'all') {
+      return { statusEq: query.status, dashboardOnly: false };
+    }
+    if (query.status === 'all' || query.all === 'true') {
+      return { statusEq: null, dashboardOnly: false };
+    }
+    if (query.all === 'false') {
+      return { statusEq: null, dashboardOnly: true };
+    }
+    return { statusEq: null, dashboardOnly: false };
   }
 
   async updateStatus(

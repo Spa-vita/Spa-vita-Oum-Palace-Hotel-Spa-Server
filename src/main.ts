@@ -13,7 +13,12 @@ async function bootstrap() {
   console.log(`[Nest] API démarrée sur http://0.0.0.0:${port}`);
   console.log('[Nest] Routes réservations :');
   console.log(`  POST   http://localhost:${port}/reservations  (public)`);
-  console.log(`  GET    http://localhost:${port}/reservations  (admin JWT)`);
+  console.log(
+    `  GET    http://localhost:${port}/reservations?status=all  (admin JWT, includes pending)`,
+  );
+  console.log(
+    `  GET    http://localhost:${port}/reservations/:id  (admin JWT, id or reference)`,
+  );
   console.log(`  PATCH  http://localhost:${port}/reservations/:id  (admin JWT)`);
   console.log('[Nest] Routes chambres :');
   console.log(
