@@ -17,6 +17,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { TransactionsModule } from './transactions/transactions.module';
 import { RoomPriceOverridesModule } from './room-price-overrides/room-price-overrides.module';
 import { AdminOverviewModule } from './admin-overview/admin-overview.module';
+import { AdminCalendarModule } from './admin-calendar/admin-calendar.module';
 
 @Module({
   imports: [
@@ -48,6 +49,7 @@ import { AdminOverviewModule } from './admin-overview/admin-overview.module';
     TransactionsModule,
     RoomPriceOverridesModule,
     AdminOverviewModule,
+    AdminCalendarModule,
   ],
   controllers: [AppController],
   providers: [AppService],
