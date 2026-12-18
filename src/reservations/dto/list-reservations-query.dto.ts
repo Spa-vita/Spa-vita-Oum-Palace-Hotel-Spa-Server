@@ -94,4 +94,14 @@ export class ListReservationsQueryDto {
   @IsInt()
   @Min(0)
   offset?: number;
+
+  /** Sort field (currently only createdAt). */
+  @IsOptional()
+  @IsIn(['createdAt'])
+  sort?: 'createdAt';
+
+  /** Sort direction for `sort` (default desc). */
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  order?: 'asc' | 'desc';
 }

@@ -41,10 +41,50 @@ export type ReservationListPagination = {
   offset: number;
 };
 
+export type PaymentSubStatus = 'paid' | 'unpaid';
+
+/** PMS table row for admin reservations list / export. */
+export type AdminReservationListItem = {
+  id: string;
+  reference: string;
+  clientName: string;
+  clientPhone: string;
+  clientEmail: string;
+  roomTitle: string;
+  createdAt: string;
+  arrivalDate: string | null;
+  departureDate: string | null;
+  nights: number;
+  pricePerNightMAD: number | null;
+  totalMAD: number | null;
+  /** Lodging subtotal (summary.roomSubtotalMAD), excludes extras. */
+  hebergementMAD: number | null;
+  status: ReservationStatus;
+  /** paid iff status === 'paid'; otherwise unpaid (incl. confirmed / pending / cancelled). */
+  paymentStatus: PaymentSubStatus;
+};
+
+export type ReservationListAggregates = {
+  count: number;
+  totalNights: number;
+  totalHebergementMAD: number;
+  totalMAD: number;
+};
+
 export type ReservationListResult = {
   counts: ReservationSegmentCounts;
-  items: ReservationRecord[];
+  items: AdminReservationListItem[];
+  aggregates: ReservationListAggregates;
   pagination: ReservationListPagination;
+};
+
+export type ReservationExportFormat = 'csv' | 'json';
+
+export type ReservationExportResult = {
+  format: ReservationExportFormat;
+  filename: string;
+  contentType: string;
+  body: string;
 };
 
 /**
@@ -158,6 +198,25 @@ const UTC_DEPARTURE_SQL = `CASE
   ELSE NULL
 END`;
 
+/** Safe numeric extract from summary jsonb (invalid / missing → 0). */
+function SUMMARY_NUM_SQL(key: string): string {
+  return `CASE
+    WHEN COALESCE(summary->>'${key}', '') ~ '^-?[0-9]+(\\.[0-9]+)?$'
+    THEN (summary->>'${key}')::numeric
+    ELSE 0
+  END`;
+}
+
+/** Nights: prefer summary.nights, else UTC departure − arrival. */
+const SUMMARY_NIGHTS_SQL = `CASE
+  WHEN COALESCE(summary->>'nights', '') ~ '^[0-9]+(\\.[0-9]+)?$'
+    AND (summary->>'nights')::numeric > 0
+  THEN ROUND((summary->>'nights')::numeric)
+  WHEN (${UTC_ARRIVAL_SQL}) IS NOT NULL AND (${UTC_DEPARTURE_SQL}) IS NOT NULL
+  THEN GREATEST(0, (${UTC_DEPARTURE_SQL}) - (${UTC_ARRIVAL_SQL}))
+  ELSE 0
+END`;
+
 function emptyCounts(): ReservationSegmentCounts {
   return {
     toutes: 0,
@@ -174,6 +233,193 @@ function emptyCounts(): ReservationSegmentCounts {
 
 function parseCount(value: string | number | null | undefined): number {
   return Number(value ?? 0);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function ymdUtcFromIso(iso: string): string | null {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return formatUtcYmd(d);
+}
+
+/** Whole UTC calendar nights between arrival and departure YMD. */
+function utcNightsBetween(arrivalYmd: string, departureYmd: string): number | null {
+  const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(arrivalYmd);
+  const b = /^(\d{4})-(\d{2})-(\d{2})$/.exec(departureYmd);
+  if (!a || !b) return null;
+  const start = Date.UTC(Number(a[1]), Number(a[2]) - 1, Number(a[3]));
+  const end = Date.UTC(Number(b[1]), Number(b[2]) - 1, Number(b[3]));
+  const nights = Math.round((end - start) / 86_400_000);
+  return nights > 0 ? nights : null;
+}
+
+function finiteNumber(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function guestFields(guest: unknown): {
+  clientName: string;
+  clientPhone: string;
+  clientEmail: string;
+} {
+  const rec = asRecord(guest);
+  const first = typeof rec?.firstName === 'string' ? rec.firstName : '';
+  const last = typeof rec?.lastName === 'string' ? rec.lastName : '';
+  return {
+    clientName: `${first} ${last}`.trim(),
+    clientPhone: typeof rec?.phone === 'string' ? rec.phone : '',
+    clientEmail: typeof rec?.email === 'string' ? rec.email : '',
+  };
+}
+
+function roomTitleOf(
+  summary: Record<string, unknown> | null,
+  titles: Map<string, string>,
+): string {
+  const roomId = typeof summary?.roomId === 'string' ? summary.roomId : '';
+  if (roomId && titles.has(roomId)) return titles.get(roomId) ?? roomId;
+  if (typeof summary?.roomTitleKey === 'string' && summary.roomTitleKey) {
+    return summary.roomTitleKey;
+  }
+  return roomId;
+}
+
+function paymentSubStatus(status: ReservationStatus): PaymentSubStatus {
+  return status === 'paid' ? 'paid' : 'unpaid';
+}
+
+function mapToListItem(
+  row: ReservationRow,
+  titles: Map<string, string>,
+): AdminReservationListItem {
+  const summary = asRecord(row.summary);
+  const guest = guestFields(row.guest);
+  const fromISO = typeof summary?.fromISO === 'string' ? summary.fromISO : '';
+  const toISO = typeof summary?.toISO === 'string' ? summary.toISO : '';
+  const arrivalDate = fromISO ? ymdUtcFromIso(fromISO) : null;
+  const departureDate = toISO ? ymdUtcFromIso(toISO) : null;
+
+  const nightsFromSummary = finiteNumber(summary?.nights);
+  const nightsFromDates =
+    arrivalDate && departureDate
+      ? utcNightsBetween(arrivalDate, departureDate)
+      : null;
+  const nights = Math.max(
+    0,
+    Math.round(nightsFromSummary ?? nightsFromDates ?? 0),
+  );
+
+  const hebergementMAD = finiteNumber(summary?.roomSubtotalMAD);
+  const totalMAD = extractReservationTotal(row.summary);
+  const pricePerNightMAD =
+    hebergementMAD !== null && nights > 0
+      ? Math.round(hebergementMAD / nights)
+      : null;
+
+  return {
+    id: row.id,
+    reference: row.reference,
+    clientName: guest.clientName,
+    clientPhone: guest.clientPhone,
+    clientEmail: guest.clientEmail,
+    roomTitle: roomTitleOf(summary, titles),
+    createdAt: toIso(row.created_at),
+    arrivalDate,
+    departureDate,
+    nights,
+    pricePerNightMAD,
+    totalMAD,
+    hebergementMAD,
+    status: row.status,
+    paymentStatus: paymentSubStatus(row.status),
+  };
+}
+
+function emptyAggregates(): ReservationListAggregates {
+  return {
+    count: 0,
+    totalNights: 0,
+    totalHebergementMAD: 0,
+    totalMAD: 0,
+  };
+}
+
+function aggregatesFromItems(
+  items: AdminReservationListItem[],
+): ReservationListAggregates {
+  return items.reduce<ReservationListAggregates>(
+    (acc, item) => {
+      acc.count += 1;
+      acc.totalNights += item.nights;
+      acc.totalHebergementMAD += item.hebergementMAD ?? 0;
+      acc.totalMAD += item.totalMAD ?? 0;
+      return acc;
+    },
+    emptyAggregates(),
+  );
+}
+
+function statusLabelFr(
+  status: ReservationStatus,
+  paymentStatus: PaymentSubStatus,
+): string {
+  const base: Record<ReservationStatus, string> = {
+    pending: 'En attente',
+    paid: 'Payée',
+    confirmed: 'Confirmée',
+    cancelled: 'Annulée',
+  };
+  const label = base[status];
+  if (status === 'paid') return label;
+  return `${label} (${paymentStatus === 'paid' ? 'payée' : 'non payée'})`;
+}
+
+function csvEscape(value: string | number | null | undefined): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  if (/[",\n\r]/.test(raw)) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+function itemsToCsv(items: AdminReservationListItem[]): string {
+  const header = [
+    'Référence',
+    'Client',
+    'Téléphone',
+    'Email',
+    'Chambre',
+    'Créé le',
+    'Arrivée',
+    'Départ',
+    'Nuits',
+    'Prix/nuit',
+    'Total',
+    'Statut',
+  ].join(',');
+  const lines = items.map((item) =>
+    [
+      csvEscape(item.reference),
+      csvEscape(item.clientName),
+      csvEscape(item.clientPhone),
+      csvEscape(item.clientEmail),
+      csvEscape(item.roomTitle),
+      csvEscape(item.createdAt),
+      csvEscape(item.arrivalDate),
+      csvEscape(item.departureDate),
+      csvEscape(item.nights),
+      csvEscape(item.pricePerNightMAD),
+      csvEscape(item.totalMAD),
+      csvEscape(statusLabelFr(item.status, item.paymentStatus)),
+    ].join(','),
+  );
+  // BOM helps Excel open UTF-8 accents correctly.
+  return `\uFEFF${[header, ...lines].join('\r\n')}\r\n`;
 }
 
 function mapRow(row: ReservationRow): ReservationRecord {
@@ -417,6 +663,8 @@ export class ReservationsService {
     to?: string;
     limit?: number;
     offset?: number;
+    sort?: 'createdAt';
+    order?: 'asc' | 'desc';
   } = {}): Promise<ReservationListResult> {
     const segment: ReservationSegment = query.segment ?? 'toutes';
     const segmentActive = segment !== 'toutes';
@@ -430,14 +678,16 @@ export class ReservationsService {
     const from = query.from ?? null;
     const to = query.to ?? null;
     const today = utcTodayYmd();
+    // HTTP DTO caps at 500; export may request up to 50k internally.
     const limit =
       query.limit !== undefined
-        ? Math.min(500, Math.max(1, query.limit))
+        ? Math.min(50_000, Math.max(1, query.limit))
         : 5000;
     const offset = query.offset !== undefined ? Math.max(0, query.offset) : 0;
+    const orderDir = query.order === 'asc' ? 'ASC' : 'DESC';
 
     this.logger.debug(
-      `list() — segment=${segment} status=${statusEq ?? (dashboardOnly ? 'paid|confirmed' : 'all')} search=${search ?? ''} from=${from ?? ''} to=${to ?? ''} today=${today}`,
+      `list() — segment=${segment} status=${statusEq ?? (dashboardOnly ? 'paid|confirmed' : 'all')} search=${search ?? ''} from=${from ?? ''} to=${to ?? ''} today=${today} order=${orderDir}`,
     );
 
     /** Shared search + stay check-in range (no status / segment). */
@@ -560,35 +810,128 @@ export class ReservationsService {
         today,
       ];
 
-      const totalResult = await this.db.query<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM reservations ${itemsWhere}`,
+      const aggregatesResult = await this.db.query<{
+        count: string | number;
+        total_nights: string | number;
+        total_hebergement: string | number;
+        total_mad: string | number;
+      }>(
+        `SELECT
+           COUNT(*)::int AS count,
+           COALESCE(SUM(${SUMMARY_NIGHTS_SQL}), 0) AS total_nights,
+           COALESCE(SUM(${SUMMARY_NUM_SQL('roomSubtotalMAD')}), 0) AS total_hebergement,
+           COALESCE(SUM(${SUMMARY_NUM_SQL('estimatedTotalMAD')}), 0) AS total_mad
+         FROM reservations
+         ${itemsWhere}`,
         itemParams,
       );
-      const total = parseCount(totalResult.rows[0]?.count);
+      const aggRow = aggregatesResult.rows[0];
+      const aggregates: ReservationListAggregates = aggRow
+        ? {
+            count: parseCount(aggRow.count),
+            totalNights: Math.round(Number(aggRow.total_nights) || 0),
+            totalHebergementMAD: Math.round(
+              Number(aggRow.total_hebergement) || 0,
+            ),
+            totalMAD: Math.round(Number(aggRow.total_mad) || 0),
+          }
+        : emptyAggregates();
+      const total = aggregates.count;
 
       const { rows } = await this.db.query<ReservationRow>(
         `SELECT ${SELECT_COLS}
          FROM reservations
          ${itemsWhere}
-         ORDER BY created_at DESC
+         ORDER BY created_at ${orderDir}
          LIMIT $10
          OFFSET $11`,
         [...itemParams, limit, offset],
       );
 
+      const titles = await this.loadRoomTitles();
+      const items = rows.map((row) => mapToListItem(row, titles));
+
       this.logger.log(
-        `list() OK — segment=${segment} ${rows.length}/${total} ligne(s)`,
+        `list() OK — segment=${segment} ${items.length}/${total} ligne(s)`,
       );
       return {
         counts,
-        items: rows.map(mapRow),
+        items,
         pagination: { total, limit, offset },
+        aggregates,
       };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.logger.error(`list() database error: ${message}`);
       throw new InternalServerErrorException(message);
     }
+  }
+
+  /**
+   * Export all rows for current filters (no pagination).
+   * Default CSV (UTF-8 BOM, French headers); `format=json` for JSON.
+   */
+  async export(
+    query: {
+      status?: ReservationStatus | 'all';
+      all?: 'true' | 'false';
+      segment?: ReservationSegment;
+      search?: string;
+      q?: string;
+      from?: string;
+      to?: string;
+      sort?: 'createdAt';
+      order?: 'asc' | 'desc';
+      format?: ReservationExportFormat;
+    } = {},
+  ): Promise<ReservationExportResult> {
+    const format: ReservationExportFormat =
+      query.format === 'json' ? 'json' : 'csv';
+    const segment: ReservationSegment = query.segment ?? 'toutes';
+    const stamp = utcTodayYmd().replace(/-/g, '');
+    const filename = `reservations-${segment}-${stamp}.${format}`;
+
+    // Reuse list filter/sort; pull every matching row (cap 50k).
+    const result = await this.list({
+      ...query,
+      limit: 50_000,
+      offset: 0,
+    });
+
+    if (format === 'json') {
+      return {
+        format,
+        filename,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify({ items: result.items }, null, 2),
+      };
+    }
+
+    return {
+      format,
+      filename,
+      contentType: 'text/csv; charset=utf-8',
+      body: itemsToCsv(result.items),
+    };
+  }
+
+  private async loadRoomTitles(): Promise<Map<string, string>> {
+    const titles = new Map<string, string>();
+    try {
+      const { rows } = await this.db.query<{
+        id: string;
+        title: { fr?: string; en?: string } | null;
+      }>(`SELECT id, title FROM rooms`);
+      for (const row of rows) {
+        const fr = row.title?.fr?.trim();
+        const en = row.title?.en?.trim();
+        titles.set(row.id, fr || en || row.id);
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      this.logger.warn(`loadRoomTitles() failed: ${message}`);
+    }
+    return titles;
   }
 
   /** Admin detail by uuid or reference — any status, including pending. */

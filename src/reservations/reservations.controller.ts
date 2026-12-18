@@ -36,11 +36,12 @@ export class ReservationsController {
   }
 
   /**
-   * Admin listing with PMS segment badges.
+   * Admin listing with PMS segment badges + table fields + footer aggregates.
    * ?segment=toutes|arrivees_jour|departs_jour|en_sejour|a_venir|a_appeler|non_payees|payees|annulees
    * ?status=pending|paid|confirmed|cancelled|all (ignored when segment ≠ toutes)
-   * Optional: search|q, from, to, limit, offset. Legacy ?all=true|false.
-   * Response: { counts, items, pagination }.
+   * Optional: search|q, from, to, limit, offset, sort, order. Legacy ?all=true|false.
+   * Response: { counts, items, aggregates, pagination }.
+   * Export: GET /admin/reservations/export
    */
   @Get()
   @UseGuards(AuthGuard('jwt-admin'), PermissionsGuard)
