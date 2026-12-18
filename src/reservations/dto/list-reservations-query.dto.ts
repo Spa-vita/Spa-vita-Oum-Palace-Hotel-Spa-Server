@@ -22,14 +22,38 @@ export const RESERVATION_LIST_STATUSES = [
 export type ReservationListStatus =
   (typeof RESERVATION_LIST_STATUSES)[number];
 
+/** Operational PMS-style segments (not mutually exclusive). */
+export const RESERVATION_SEGMENTS = [
+  'toutes',
+  'arrivees_jour',
+  'departs_jour',
+  'en_sejour',
+  'a_venir',
+  'a_appeler',
+  'non_payees',
+  'payees',
+  'annulees',
+] as const;
+
+export type ReservationSegment = (typeof RESERVATION_SEGMENTS)[number];
+
 export class ListReservationsQueryDto {
   /**
    * Status filter. Default `all` includes pending.
    * Legacy `?all=true` still means all statuses.
+   * Ignored when `segment` is set to a non-`toutes` value.
    */
   @IsOptional()
   @IsIn([...RESERVATION_LIST_STATUSES])
   status?: ReservationListStatus;
+
+  /**
+   * Operational segment filter for `items` (default `toutes`).
+   * Badge `counts` always return every segment under the same search/date filters.
+   */
+  @IsOptional()
+  @IsIn([...RESERVATION_SEGMENTS])
+  segment?: ReservationSegment;
 
   /** Legacy: `all=true` returns every status (same as status=all). */
   @IsOptional()

@@ -36,20 +36,24 @@ export class ReservationsController {
   }
 
   /**
-   * Admin listing. Default: every status including pending.
-   * ?status=pending|paid|confirmed|cancelled|all
+   * Admin listing with PMS segment badges.
+   * ?segment=toutes|arrivees_jour|departs_jour|en_sejour|a_venir|a_appeler|non_payees|payees|annulees
+   * ?status=pending|paid|confirmed|cancelled|all (ignored when segment ≠ toutes)
    * Optional: search|q, from, to, limit, offset. Legacy ?all=true|false.
+   * Response: { counts, items, pagination }.
    */
   @Get()
   @UseGuards(AuthGuard('jwt-admin'), PermissionsGuard)
   @RequirePermission('reservations', 'view')
   async list(@Query() query: ListReservationsQueryDto) {
     this.logger.log(
-      `GET /reservations — admin list status=${query.status ?? 'all'}`,
+      `GET /reservations — admin list segment=${query.segment ?? 'toutes'} status=${query.status ?? 'all'}`,
     );
-    const { items, total } = await this.reservations.list(query);
-    this.logger.log(`GET /reservations — ${items.length}/${total} réservation(s)`);
-    return { items, total };
+    const result = await this.reservations.list(query);
+    this.logger.log(
+      `GET /reservations — ${result.items.length}/${result.pagination.total} réservation(s)`,
+    );
+    return result;
   }
 
   /** Admin: détail par id ou référence (tous statuts, y compris pending). */

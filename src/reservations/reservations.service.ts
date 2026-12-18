@@ -19,12 +19,33 @@ import {
   CreateReservationDto,
   TransportDirection,
 } from './dto/create-reservation.dto';
+import {
+  RESERVATION_SEGMENTS,
+  type ReservationSegment,
+} from './dto/list-reservations-query.dto';
 
 type ReservationStatus = 'pending' | 'paid' | 'confirmed' | 'cancelled';
 type ReservationType = 'rooms' | 'spa' | 'restaurant';
 
 /** Statuts visibles dans le dashboard admin (réservations payées ou confirmées). */
 const DASHBOARD_STATUSES: ReservationStatus[] = ['paid', 'confirmed'];
+
+/** Stay / arrival segments use paid + confirmed only. */
+const ACTIVE_STAY_STATUSES: ReservationStatus[] = ['paid', 'confirmed'];
+
+export type ReservationSegmentCounts = Record<ReservationSegment, number>;
+
+export type ReservationListPagination = {
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type ReservationListResult = {
+  counts: ReservationSegmentCounts;
+  items: ReservationRecord[];
+  pagination: ReservationListPagination;
+};
 
 /**
  * Tarifs extras (MAD) — alignés sur le front `ROOM_EXTRA_PRICE_MAD`.
@@ -105,6 +126,54 @@ function makeReference(now = new Date()): string {
 
 function toIso(value: string | Date): string {
   return typeof value === 'string' ? value : value.toISOString();
+}
+
+function formatUtcYmd(date: Date): string {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/** UTC calendar day via Date.UTC — same approach as admin-overview. */
+function utcTodayYmd(now = new Date()): string {
+  return formatUtcYmd(
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())),
+  );
+}
+
+/**
+ * UTC calendar date from summary.fromISO / toISO.
+ * Postgres: (iso::timestamptz AT TIME ZONE 'UTC')::date
+ */
+const UTC_ARRIVAL_SQL = `CASE
+  WHEN COALESCE(summary->>'fromISO', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+  THEN ((summary->>'fromISO')::timestamptz AT TIME ZONE 'UTC')::date
+  ELSE NULL
+END`;
+
+const UTC_DEPARTURE_SQL = `CASE
+  WHEN COALESCE(summary->>'toISO', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+  THEN ((summary->>'toISO')::timestamptz AT TIME ZONE 'UTC')::date
+  ELSE NULL
+END`;
+
+function emptyCounts(): ReservationSegmentCounts {
+  return {
+    toutes: 0,
+    arrivees_jour: 0,
+    departs_jour: 0,
+    en_sejour: 0,
+    a_venir: 0,
+    a_appeler: 0,
+    non_payees: 0,
+    payees: 0,
+    annulees: 0,
+  };
+}
+
+function parseCount(value: string | number | null | undefined): number {
+  return Number(value ?? 0);
 }
 
 function mapRow(row: ReservationRow): ReservationRecord {
@@ -333,24 +402,34 @@ export class ReservationsService {
   }
 
   /**
-   * Admin list. Default status filter is `all` (includes pending).
-   * Optional search / stay-date / limit / offset.
+   * Admin list with PMS-style segment badges.
+   * - `counts`: every segment under search/from/to (segment tabs do not narrow counts).
+   * - `items`: filtered by selected `segment` (+ legacy status only when segment is `toutes`).
+   * Stay dates use UTC (Date.UTC / timestamptz AT TIME ZONE 'UTC').
    */
   async list(query: {
     status?: ReservationStatus | 'all';
     all?: 'true' | 'false';
+    segment?: ReservationSegment;
     search?: string;
     q?: string;
     from?: string;
     to?: string;
     limit?: number;
     offset?: number;
-  } = {}): Promise<{ items: ReservationRecord[]; total: number }> {
-    const { statusEq, dashboardOnly } = this.resolveListStatus(query);
+  } = {}): Promise<ReservationListResult> {
+    const segment: ReservationSegment = query.segment ?? 'toutes';
+    const segmentActive = segment !== 'toutes';
+    // When a non-toutes segment is selected, it owns status semantics.
+    const { statusEq, dashboardOnly } = segmentActive
+      ? { statusEq: null as ReservationStatus | null, dashboardOnly: false }
+      : this.resolveListStatus(query);
+
     const search = (query.search ?? query.q)?.trim() || null;
     const like = search ? `%${search.replace(/[%_]/g, '\\$&')}%` : null;
     const from = query.from ?? null;
     const to = query.to ?? null;
+    const today = utcTodayYmd();
     const limit =
       query.limit !== undefined
         ? Math.min(500, Math.max(1, query.limit))
@@ -358,53 +437,153 @@ export class ReservationsService {
     const offset = query.offset !== undefined ? Math.max(0, query.offset) : 0;
 
     this.logger.debug(
-      `list() — status=${statusEq ?? (dashboardOnly ? 'paid|confirmed' : 'all')} search=${search ?? ''} from=${from ?? ''} to=${to ?? ''}`,
+      `list() — segment=${segment} status=${statusEq ?? (dashboardOnly ? 'paid|confirmed' : 'all')} search=${search ?? ''} from=${from ?? ''} to=${to ?? ''} today=${today}`,
     );
 
-    const where = `
-      WHERE ($1::text IS NULL OR status = $1)
-        AND ($2::boolean IS NOT TRUE OR status = ANY($3::text[]))
-        AND (
-          $4::text IS NULL
-          OR reference ILIKE $4 ESCAPE '\\'
-          OR COALESCE(guest->>'email', '') ILIKE $4 ESCAPE '\\'
-          OR COALESCE(guest->>'firstName', '') ILIKE $4 ESCAPE '\\'
-          OR COALESCE(guest->>'lastName', '') ILIKE $4 ESCAPE '\\'
-          OR COALESCE(guest->>'phone', '') ILIKE $4 ESCAPE '\\'
+    /** Shared search + stay check-in range (no status / segment). */
+    const searchDateFilters = `
+        (
+          $1::text IS NULL
+          OR reference ILIKE $1 ESCAPE '\\'
+          OR COALESCE(guest->>'email', '') ILIKE $1 ESCAPE '\\'
+          OR COALESCE(guest->>'firstName', '') ILIKE $1 ESCAPE '\\'
+          OR COALESCE(guest->>'lastName', '') ILIKE $1 ESCAPE '\\'
+          OR COALESCE(guest->>'phone', '') ILIKE $1 ESCAPE '\\'
         )
         AND (
-          $5::date IS NULL
+          $2::date IS NULL
           OR (
             LEFT(COALESCE(summary->>'fromISO', ''), 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-            AND LEFT(summary->>'fromISO', 10)::date >= $5::date
+            AND LEFT(summary->>'fromISO', 10)::date >= $2::date
           )
         )
         AND (
-          $6::date IS NULL
+          $3::date IS NULL
           OR (
             LEFT(COALESCE(summary->>'fromISO', ''), 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-            AND LEFT(summary->>'fromISO', 10)::date <= $6::date
+            AND LEFT(summary->>'fromISO', 10)::date <= $3::date
           )
         )`;
 
+    const stayCte = `
+      WITH filtered AS (
+        SELECT
+          id, reference, status, type, created_at, summary, guest,
+          ${UTC_ARRIVAL_SQL} AS arrival_d,
+          ${UTC_DEPARTURE_SQL} AS departure_d
+        FROM reservations
+        WHERE ${searchDateFilters}
+      )`;
+
     try {
-      const countResult = await this.db.query<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM reservations ${where}`,
-        [statusEq, dashboardOnly, DASHBOARD_STATUSES, like, from, to],
+      type CountsRow = Record<ReservationSegment, string | number>;
+      const countsResult = await this.db.query<CountsRow>(
+        `${stayCte}
+         SELECT
+           COUNT(*)::int AS toutes,
+           COUNT(*) FILTER (
+             WHERE status = ANY($4::text[]) AND arrival_d = $5::date
+           )::int AS arrivees_jour,
+           COUNT(*) FILTER (
+             WHERE status = ANY($4::text[]) AND departure_d = $5::date
+           )::int AS departs_jour,
+           COUNT(*) FILTER (
+             WHERE status = ANY($4::text[])
+               AND arrival_d IS NOT NULL
+               AND departure_d IS NOT NULL
+               AND arrival_d <= $5::date
+               AND $5::date < departure_d
+           )::int AS en_sejour,
+           COUNT(*) FILTER (
+             WHERE status = ANY($4::text[]) AND arrival_d > $5::date
+           )::int AS a_venir,
+           COUNT(*) FILTER (WHERE status = 'pending')::int AS a_appeler,
+           COUNT(*) FILTER (WHERE status IN ('pending', 'confirmed'))::int AS non_payees,
+           COUNT(*) FILTER (WHERE status = 'paid')::int AS payees,
+           COUNT(*) FILTER (WHERE status = 'cancelled')::int AS annulees
+         FROM filtered`,
+        [like, from, to, ACTIVE_STAY_STATUSES, today],
       );
-      const total = Number(countResult.rows[0]?.count ?? 0);
+
+      const counts = emptyCounts();
+      const countsRow = countsResult.rows[0];
+      if (countsRow) {
+        for (const key of RESERVATION_SEGMENTS) {
+          counts[key] = parseCount(countsRow[key]);
+        }
+      }
+
+      const itemsWhere = `
+        WHERE ${searchDateFilters}
+          AND ($4::text IS NULL OR status = $4)
+          AND ($5::boolean IS NOT TRUE OR status = ANY($6::text[]))
+          AND (
+            $7::text = 'toutes'
+            OR (
+              $7::text = 'arrivees_jour'
+              AND status = ANY($8::text[])
+              AND (${UTC_ARRIVAL_SQL}) = $9::date
+            )
+            OR (
+              $7::text = 'departs_jour'
+              AND status = ANY($8::text[])
+              AND (${UTC_DEPARTURE_SQL}) = $9::date
+            )
+            OR (
+              $7::text = 'en_sejour'
+              AND status = ANY($8::text[])
+              AND (${UTC_ARRIVAL_SQL}) IS NOT NULL
+              AND (${UTC_DEPARTURE_SQL}) IS NOT NULL
+              AND (${UTC_ARRIVAL_SQL}) <= $9::date
+              AND $9::date < (${UTC_DEPARTURE_SQL})
+            )
+            OR (
+              $7::text = 'a_venir'
+              AND status = ANY($8::text[])
+              AND (${UTC_ARRIVAL_SQL}) > $9::date
+            )
+            OR ($7::text = 'a_appeler' AND status = 'pending')
+            OR ($7::text = 'non_payees' AND status IN ('pending', 'confirmed'))
+            OR ($7::text = 'payees' AND status = 'paid')
+            OR ($7::text = 'annulees' AND status = 'cancelled')
+          )`;
+
+      const itemParams = [
+        like,
+        from,
+        to,
+        statusEq,
+        dashboardOnly,
+        DASHBOARD_STATUSES,
+        segment,
+        ACTIVE_STAY_STATUSES,
+        today,
+      ];
+
+      const totalResult = await this.db.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM reservations ${itemsWhere}`,
+        itemParams,
+      );
+      const total = parseCount(totalResult.rows[0]?.count);
 
       const { rows } = await this.db.query<ReservationRow>(
         `SELECT ${SELECT_COLS}
          FROM reservations
-         ${where}
+         ${itemsWhere}
          ORDER BY created_at DESC
-         LIMIT $7
-         OFFSET $8`,
-        [statusEq, dashboardOnly, DASHBOARD_STATUSES, like, from, to, limit, offset],
+         LIMIT $10
+         OFFSET $11`,
+        [...itemParams, limit, offset],
       );
-      this.logger.log(`list() OK — ${rows.length}/${total} ligne(s)`);
-      return { items: rows.map(mapRow), total };
+
+      this.logger.log(
+        `list() OK — segment=${segment} ${rows.length}/${total} ligne(s)`,
+      );
+      return {
+        counts,
+        items: rows.map(mapRow),
+        pagination: { total, limit, offset },
+      };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.logger.error(`list() database error: ${message}`);
