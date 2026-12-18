@@ -47,10 +47,13 @@ export type PaymentSubStatus = 'paid' | 'unpaid';
 export type AdminReservationListItem = {
   id: string;
   reference: string;
+  /** Kept for availability / finance consumers that still read ReservationRecord. */
+  type: ReservationType;
   clientName: string;
   clientPhone: string;
   clientEmail: string;
   roomTitle: string;
+  roomId: string;
   createdAt: string;
   arrivalDate: string | null;
   departureDate: string | null;
@@ -62,6 +65,9 @@ export type AdminReservationListItem = {
   status: ReservationStatus;
   /** paid iff status === 'paid'; otherwise unpaid (incl. confirmed / pending / cancelled). */
   paymentStatus: PaymentSubStatus;
+  /** Raw payloads — required by availability calendar + detail drawers. */
+  summary: unknown;
+  guest: unknown;
 };
 
 export type ReservationListAggregates = {
@@ -321,13 +327,17 @@ function mapToListItem(
       ? Math.round(hebergementMAD / nights)
       : null;
 
+  const roomId = typeof summary?.roomId === 'string' ? summary.roomId : '';
+
   return {
     id: row.id,
     reference: row.reference,
+    type: row.type,
     clientName: guest.clientName,
     clientPhone: guest.clientPhone,
     clientEmail: guest.clientEmail,
     roomTitle: roomTitleOf(summary, titles),
+    roomId,
     createdAt: toIso(row.created_at),
     arrivalDate,
     departureDate,
@@ -337,6 +347,8 @@ function mapToListItem(
     hebergementMAD,
     status: row.status,
     paymentStatus: paymentSubStatus(row.status),
+    summary: row.summary,
+    guest: row.guest,
   };
 }
 

@@ -73,7 +73,7 @@ const SELECT_COLS = `id,
   end_date::text AS end_date,
   price_amount,
   created_at,
-  updated_at`;
+  COALESCE(updated_at, created_at) AS updated_at`;
 
 function toIso(value: string | Date): string {
   return typeof value === 'string' ? value : value.toISOString();
@@ -177,7 +177,8 @@ function overrideCoversNight(
   return start <= nightYmd && end >= nightYmd;
 }
 
-function updatedAtMs(value: string | Date): number {
+function updatedAtMs(value: string | Date | null | undefined): number {
+  if (value == null || value === '') return 0;
   const ms = new Date(value).getTime();
   return Number.isFinite(ms) ? ms : 0;
 }
@@ -189,30 +190,36 @@ function updatedAtMs(value: string | Date): number {
  * - if one or more overrides cover that night → the override with the LATEST
  *   updatedAt wins (last edit wins; ties → newer created_at, then id)
  * - else → the room base price
+ *
+ * Safe with empty overrides, missing updated_at (pre-migration rows), and bad dates.
  */
 export function resolveNightPrice(
   nightYmd: string,
   basePrice: number,
-  overrides: NightPriceOverrideInput[],
+  overrides: NightPriceOverrideInput[] | null | undefined,
 ): number {
+  const base =
+    typeof basePrice === 'number' && Number.isFinite(basePrice) ? basePrice : 0;
+  if (!nightYmd || !Array.isArray(overrides) || overrides.length === 0) {
+    return base;
+  }
+
   let winner: NightPriceOverrideInput | null = null;
   for (const override of overrides) {
-    if (!overrideCoversNight(nightYmd, override)) continue;
+    if (!override || !overrideCoversNight(nightYmd, override)) continue;
     if (!winner) {
       winner = override;
       continue;
     }
-    const a = updatedAtMs(override.updated_at);
-    const b = updatedAtMs(winner.updated_at);
+    const a = updatedAtMs(override.updated_at ?? override.created_at);
+    const b = updatedAtMs(winner.updated_at ?? winner.created_at);
     if (a > b) {
       winner = override;
       continue;
     }
     if (a < b) continue;
-    const createdA = override.created_at
-      ? updatedAtMs(override.created_at)
-      : 0;
-    const createdB = winner.created_at ? updatedAtMs(winner.created_at) : 0;
+    const createdA = updatedAtMs(override.created_at);
+    const createdB = updatedAtMs(winner.created_at);
     if (createdA > createdB) {
       winner = override;
       continue;
@@ -222,7 +229,9 @@ export function resolveNightPrice(
       winner = override;
     }
   }
-  return winner ? asAmount(winner.price_amount) : basePrice;
+  if (!winner) return base;
+  const amount = asAmount(winner.price_amount);
+  return Number.isFinite(amount) ? amount : base;
 }
 
 @Injectable()
@@ -406,7 +415,7 @@ export class RoomPriceOverridesService {
                 end_date::text AS end_date,
                 price_amount,
                 created_at,
-                updated_at
+                COALESCE(updated_at, created_at) AS updated_at
          FROM room_price_overrides
          WHERE start_date <= $1::date
            AND end_date >= $1::date`,
@@ -461,7 +470,7 @@ export class RoomPriceOverridesService {
                 end_date::text AS end_date,
                 price_amount,
                 created_at,
-                updated_at
+                COALESCE(updated_at, created_at) AS updated_at
          FROM room_price_overrides
          WHERE room_id = $1
            AND start_date <= $3::date

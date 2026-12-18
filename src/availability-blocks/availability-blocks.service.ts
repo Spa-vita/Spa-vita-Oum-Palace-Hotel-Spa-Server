@@ -44,16 +44,31 @@ function toIso(value: string | Date): string {
   return typeof value === 'string' ? value : value.toISOString();
 }
 
-function mapRow(row: AvailabilityBlockRow): AvailabilityBlock {
+function mapRow(row: AvailabilityBlockRow): AvailabilityBlock & {
+  /** Snake_case aliases for the admin availability UI. */
+  start_date: string;
+  end_date: string;
+  room_type: string | null;
+  rooms_count: number | null;
+  created_at: string;
+} {
+  const startDate = row.start_date.slice(0, 10);
+  const endDate = row.end_date.slice(0, 10);
+  const createdAt = toIso(row.created_at);
   return {
     id: row.id,
-    startDate: row.start_date.slice(0, 10),
-    endDate: row.end_date.slice(0, 10),
+    startDate,
+    endDate,
     roomType: row.room_type,
     roomsCount: row.rooms_count,
     reason: row.reason,
     active: row.active,
-    createdAt: toIso(row.created_at),
+    createdAt,
+    start_date: startDate,
+    end_date: endDate,
+    room_type: row.room_type,
+    rooms_count: row.rooms_count,
+    created_at: createdAt,
   };
 }
 
