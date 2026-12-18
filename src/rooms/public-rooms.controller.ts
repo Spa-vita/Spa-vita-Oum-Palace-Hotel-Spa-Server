@@ -1,5 +1,8 @@
 import { Controller, Get, Logger, Query } from '@nestjs/common';
-import { RoomPriceOverridesService } from '../room-price-overrides/room-price-overrides.service';
+import {
+  resolveNightPrice,
+  RoomPriceOverridesService,
+} from '../room-price-overrides/room-price-overrides.service';
 import { PublicRoomsQueryDto } from './dto/public-rooms-query.dto';
 import { RoomsService } from './rooms.service';
 
@@ -18,11 +21,15 @@ export class PublicRoomsController {
     const date = query.date ?? RoomPriceOverridesService.todayUtc();
     this.logger.log(`GET /rooms (public) — date=${date}`);
     const rooms = await this.rooms.listPublished();
-    const seasonal = await this.overrides.effectiveAmountsByRoomId(date);
+    const covering = await this.overrides.coveringOverridesByRoomId(date);
 
     const items = rooms.map(({ updatedAt: _updatedAt, ...item }) => {
       const base = item.pricePerNight.amount;
-      const effectivePriceAmount = seasonal.get(item.id) ?? base;
+      const effectivePriceAmount = resolveNightPrice(
+        date,
+        base,
+        covering.get(item.id) ?? [],
+      );
       return {
         ...item,
         effectivePriceAmount,

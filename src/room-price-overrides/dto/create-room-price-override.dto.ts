@@ -20,6 +20,6 @@ export class CreateRoomPriceOverrideDto {
 
   @Type(() => Number)
   @IsInt()
-  @Min(0)
+  @Min(1)
   price_amount!: number;
 }
